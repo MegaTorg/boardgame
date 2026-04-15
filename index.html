@@ -1,0 +1,566 @@
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>НУ, ПОГОДИ! — Волк ловит яйца</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #0a0a0a;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      font-family: 'Courier New', monospace;
+      color: #fff;
+      user-select: none;
+    }
+    #gameWrapper {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+    }
+    #gameCanvas {
+      display: block;
+      border: 3px solid #cc0000;
+      box-shadow: 0 0 30px #cc000066;
+      image-rendering: pixelated;
+    }
+    #controls-hint {
+      font-size: 13px;
+      color: #aaa;
+      text-align: center;
+      line-height: 1.6;
+    }
+    #controls-hint span {
+      color: #ffd700;
+      font-weight: bold;
+    }
+  </style>
+</head>
+<body>
+<div id="gameWrapper">
+  <canvas id="gameCanvas" width="480" height="620"></canvas>
+  <div id="controls-hint">
+    <span>Q</span> — слот 1 &nbsp;|&nbsp; <span>W</span> — слот 2 &nbsp;|&nbsp; <span>E</span> — слот 3 &nbsp;|&nbsp; <span>R</span> — слот 4<br>
+    Также: <span>← →</span> стрелки для движения &nbsp;|&nbsp; <span>ENTER</span> — рестарт
+  </div>
+</div>
+ 
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+ 
+const W = canvas.width;   // 480
+const H = canvas.height;  // 620
+const LANES = 4;
+const LANE_W = W / LANES; // 120
+const GROUND_Y = H - 90;
+ 
+// ─── Game state ───────────────────────────────────────────────────────────────
+let state = 'intro'; // 'intro' | 'playing' | 'over'
+let wolfLane = 1;
+let eggs = [];
+let score = 0;
+let highScore = 0;
+let lastSpawn = 0;
+let frameTs = 0;
+let animId;
+ 
+function laneX(lane) { return lane * LANE_W + LANE_W / 2; }
+ 
+// ─── Egg spawning ─────────────────────────────────────────────────────────────
+function spawnEgg(ts) {
+  const lane = Math.floor(Math.random() * LANES);
+  const level = Math.floor(score / 8);
+  const startSpeed = 1.5 + level * 0.25;
+  const gravity    = 0.04 + level * 0.005;
+  eggs.push({ lane, x: laneX(lane), y: -20, vy: startSpeed, gravity, caught: false });
+}
+ 
+function spawnInterval() {
+  const level = Math.floor(score / 8);
+  return Math.max(500, 1800 - level * 120);
+}
+ 
+// ─── Drawing helpers ──────────────────────────────────────────────────────────
+ 
+function drawBackground() {
+  // Sky gradient
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, '#1a003d');
+  grad.addColorStop(1, '#3d0000');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+ 
+  // Soviet brick wall (ground band)
+  ctx.fillStyle = '#4a1a00';
+  ctx.fillRect(0, GROUND_Y + 60, W, H);
+ 
+  // Brick lines
+  ctx.strokeStyle = '#3a1200';
+  ctx.lineWidth = 1;
+  for (let row = 0; row < 4; row++) {
+    const y = GROUND_Y + 62 + row * 15;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+    const offset = row % 2 === 0 ? 0 : 30;
+    for (let x = offset; x < W; x += 60) {
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + 15); ctx.stroke();
+    }
+  }
+ 
+  // Lane dividers
+  ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([6, 6]);
+  for (let i = 1; i < LANES; i++) {
+    ctx.beginPath();
+    ctx.moveTo(i * LANE_W, 0);
+    ctx.lineTo(i * LANE_W, GROUND_Y + 60);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+ 
+  // Red Soviet star top center
+  drawStar(W / 2, 28, 16, 7, '#cc0000');
+ 
+  // Lane numbers at top
+  ctx.fillStyle = 'rgba(255,215,0,0.5)';
+  ctx.font = 'bold 13px Courier New';
+  ctx.textAlign = 'center';
+  const labels = ['Q','W','E','R'];
+  labels.forEach((k, i) => {
+    ctx.fillText(k, laneX(i), 56);
+  });
+}
+ 
+function drawStar(cx, cy, outerR, innerR, color) {
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const angle = (i * Math.PI) / 5 - Math.PI / 2;
+    const r = i % 2 === 0 ? outerR : innerR;
+    const x = cx + r * Math.cos(angle);
+    const y = cy + r * Math.sin(angle);
+    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+ 
+function drawChicken(x, y) {
+  ctx.save();
+  // Body
+  ctx.fillStyle = '#c8a415';
+  ctx.beginPath(); ctx.ellipse(x, y, 18, 14, 0, 0, Math.PI * 2); ctx.fill();
+  // Head
+  ctx.beginPath(); ctx.ellipse(x + 14, y - 8, 10, 9, 0.2, 0, Math.PI * 2); ctx.fill();
+  // Eye
+  ctx.fillStyle = '#000';
+  ctx.beginPath(); ctx.arc(x + 19, y - 10, 2, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(x + 20, y - 11, 1, 0, Math.PI * 2); ctx.fill();
+  // Beak
+  ctx.fillStyle = '#e06000';
+  ctx.beginPath();
+  ctx.moveTo(x + 23, y - 9);
+  ctx.lineTo(x + 28, y - 7);
+  ctx.lineTo(x + 23, y - 5);
+  ctx.closePath(); ctx.fill();
+  // Comb
+  ctx.fillStyle = '#cc0000';
+  ctx.beginPath(); ctx.arc(x + 14, y - 17, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+ 
+function drawEgg(egg) {
+  ctx.save();
+  // Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.beginPath();
+  ctx.ellipse(egg.x + 2, egg.y + 3, 10, 14, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Egg body
+  const eggGrad = ctx.createRadialGradient(egg.x - 4, egg.y - 5, 2, egg.x, egg.y, 14);
+  eggGrad.addColorStop(0, '#fffde0');
+  eggGrad.addColorStop(0.6, '#f5e88a');
+  eggGrad.addColorStop(1, '#e0c040');
+  ctx.fillStyle = eggGrad;
+  ctx.beginPath();
+  ctx.ellipse(egg.x, egg.y, 10, 14, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Highlight
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.beginPath();
+  ctx.ellipse(egg.x - 3, egg.y - 5, 4, 5, -0.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+ 
+function drawWolf(lane) {
+  const cx = laneX(lane);
+  const by = GROUND_Y + 55; // bottom of wolf
+ 
+  ctx.save();
+ 
+  // === Basket ===
+  ctx.fillStyle = '#8B4513';
+  ctx.beginPath();
+  ctx.moveTo(cx - 30, by - 18);
+  ctx.lineTo(cx + 30, by - 18);
+  ctx.lineTo(cx + 24, by);
+  ctx.lineTo(cx - 24, by);
+  ctx.closePath();
+  ctx.fill();
+  // Basket weave lines
+  ctx.strokeStyle = '#6B3410';
+  ctx.lineWidth = 1.5;
+  for (let i = -2; i <= 2; i++) {
+    ctx.beginPath();
+    ctx.moveTo(cx + i * 10, by - 18);
+    ctx.lineTo(cx + i * 8, by);
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.moveTo(cx - 30, by - 10);
+  ctx.lineTo(cx + 30, by - 10);
+  ctx.stroke();
+ 
+  // === Body ===
+  ctx.fillStyle = '#5a5a5a';
+  ctx.beginPath();
+  ctx.roundRect(cx - 22, by - 58, 44, 42, 6);
+  ctx.fill();
+ 
+  // === Arms holding basket ===
+  ctx.fillStyle = '#5a5a5a';
+  ctx.fillRect(cx - 32, by - 25, 12, 12);
+  ctx.fillRect(cx + 20, by - 25, 12, 12);
+ 
+  // === Head ===
+  ctx.fillStyle = '#6e6e6e';
+  ctx.beginPath();
+  ctx.ellipse(cx, by - 72, 20, 18, 0, 0, Math.PI * 2);
+  ctx.fill();
+ 
+  // === Snout ===
+  ctx.fillStyle = '#8a8a8a';
+  ctx.beginPath();
+  ctx.ellipse(cx, by - 64, 10, 8, 0, 0, Math.PI * 2);
+  ctx.fill();
+ 
+  // Nose
+  ctx.fillStyle = '#222';
+  ctx.beginPath();
+  ctx.ellipse(cx, by - 68, 3, 2, 0, 0, Math.PI * 2);
+  ctx.fill();
+ 
+  // Eyes
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.ellipse(cx - 9, by - 76, 5, 5, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(cx + 9, by - 76, 5, 5, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#111';
+  ctx.beginPath(); ctx.arc(cx - 9, by - 76, 3, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx + 9, by - 76, 3, 0, Math.PI * 2); ctx.fill();
+  // Eye shine
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(cx - 8, by - 77, 1.2, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx + 10, by - 77, 1.2, 0, Math.PI * 2); ctx.fill();
+ 
+  // === Ears ===
+  ctx.fillStyle = '#6e6e6e';
+  ctx.beginPath();
+  ctx.moveTo(cx - 18, by - 84);
+  ctx.lineTo(cx - 26, by - 100);
+  ctx.lineTo(cx - 8,  by - 88);
+  ctx.closePath(); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(cx + 18, by - 84);
+  ctx.lineTo(cx + 26, by - 100);
+  ctx.lineTo(cx + 8,  by - 88);
+  ctx.closePath(); ctx.fill();
+  // Ear inner
+  ctx.fillStyle = '#cc8080';
+  ctx.beginPath();
+  ctx.moveTo(cx - 18, by - 86);
+  ctx.lineTo(cx - 24, by - 99);
+  ctx.lineTo(cx - 10, by - 89);
+  ctx.closePath(); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(cx + 18, by - 86);
+  ctx.lineTo(cx + 24, by - 99);
+  ctx.lineTo(cx + 10, by - 89);
+  ctx.closePath(); ctx.fill();
+ 
+  // === Legs/Feet ===
+  ctx.fillStyle = '#5a5a5a';
+  ctx.fillRect(cx - 18, by - 18, 14, 20);
+  ctx.fillRect(cx + 4,  by - 18, 14, 20);
+  ctx.fillStyle = '#333';
+  ctx.fillRect(cx - 20, by - 2, 16, 6);
+  ctx.fillRect(cx + 4,  by - 2, 16, 6);
+ 
+  ctx.restore();
+}
+ 
+function drawHUD() {
+  // Score bar background
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillRect(0, 0, W, 68);
+ 
+  // Score
+  ctx.fillStyle = '#ffd700';
+  ctx.font = 'bold 20px Courier New';
+  ctx.textAlign = 'left';
+  ctx.fillText(`СЧЁТ: ${score}`, 14, 76);
+ 
+  // High score
+  ctx.fillStyle = '#ff8888';
+  ctx.font = '14px Courier New';
+  ctx.textAlign = 'right';
+  ctx.fillText(`РЕКОРД: ${highScore}`, W - 14, 76);
+ 
+  // Level
+  const level = Math.floor(score / 8) + 1;
+  ctx.fillStyle = '#88ffaa';
+  ctx.font = '14px Courier New';
+  ctx.textAlign = 'center';
+  ctx.fillText(`УРОВЕНЬ ${level}`, W / 2, 76);
+}
+ 
+function drawIntro() {
+  ctx.fillStyle = 'rgba(0,0,0,0.88)';
+  ctx.fillRect(0, 0, W, H);
+ 
+  drawStar(W / 2, 80, 36, 15, '#cc0000');
+ 
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#cc0000';
+  ctx.font = 'bold 32px Courier New';
+  ctx.fillText('НУ, ПОГОДИ!', W / 2, 145);
+ 
+  ctx.fillStyle = '#ffd700';
+  ctx.font = 'bold 18px Courier New';
+  ctx.fillText('Волк ловит яйца', W / 2, 178);
+ 
+  // Controls
+  ctx.fillStyle = '#fff';
+  ctx.font = '15px Courier New';
+  const lines = [
+    '─── УПРАВЛЕНИЕ ───',
+    '',
+    'Q  →  слот 1 (левый)',
+    'W  →  слот 2',
+    'E  →  слот 3',
+    'R  →  слот 4 (правый)',
+    '',
+    '← →  двигаться по слотам',
+    '',
+    '─────────────────',
+    '',
+    'Не пропусти яйцо!',
+    'Скорость нарастает...',
+  ];
+  lines.forEach((line, i) => {
+    if (line.startsWith('Q') || line.startsWith('W') || line.startsWith('E') || line.startsWith('R') || line.startsWith('← →')) {
+      ctx.fillStyle = '#ffd700';
+    } else if (line.startsWith('─')) {
+      ctx.fillStyle = '#cc0000';
+    } else if (line === 'Не пропусти яйцо!' || line === 'Скорость нарастает...') {
+      ctx.fillStyle = '#ff8888';
+    } else {
+      ctx.fillStyle = '#ccc';
+    }
+    ctx.fillText(line, W / 2, 230 + i * 24);
+  });
+ 
+  // Blink start prompt
+  const blink = Math.floor(Date.now() / 500) % 2 === 0;
+  if (blink) {
+    ctx.fillStyle = '#00ff88';
+    ctx.font = 'bold 18px Courier New';
+    ctx.fillText('▶  Нажми ENTER или ПРОБЕЛ  ◀', W / 2, H - 40);
+  }
+}
+ 
+function drawGameOver() {
+  ctx.fillStyle = 'rgba(0,0,0,0.82)';
+  ctx.fillRect(0, 0, W, H);
+ 
+  ctx.textAlign = 'center';
+ 
+  // Red banner
+  ctx.fillStyle = '#cc0000';
+  ctx.fillRect(0, H / 2 - 100, W, 200);
+ 
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 36px Courier New';
+  ctx.fillText('ИГРА ОКОНЧЕНА', W / 2, H / 2 - 48);
+ 
+  ctx.fillStyle = '#ffd700';
+  ctx.font = 'bold 28px Courier New';
+  ctx.fillText(`СЧЁТ: ${score}`, W / 2, H / 2 + 2);
+ 
+  if (score >= highScore && score > 0) {
+    ctx.fillStyle = '#00ff88';
+    ctx.font = 'bold 18px Courier New';
+    ctx.fillText('★ НОВЫЙ РЕКОРД! ★', W / 2, H / 2 + 36);
+  } else {
+    ctx.fillStyle = '#fff';
+    ctx.font = '16px Courier New';
+    ctx.fillText(`Рекорд: ${highScore}`, W / 2, H / 2 + 36);
+  }
+ 
+  ctx.fillStyle = '#fff';
+  ctx.font = '14px Courier New';
+  ctx.fillText('Пропущено яйцо! Волк убегает...', W / 2, H / 2 + 72);
+ 
+  const blink = Math.floor(Date.now() / 500) % 2 === 0;
+  if (blink) {
+    ctx.fillStyle = '#ffd700';
+    ctx.font = 'bold 16px Courier New';
+    ctx.fillText('ENTER или ПРОБЕЛ — сыграть снова', W / 2, H - 50);
+  }
+}
+ 
+// ─── Update ────────────────────────────────────────────────────────────────────
+function update(ts) {
+  if (state !== 'playing') return;
+ 
+  // Spawn
+  if (ts - lastSpawn > spawnInterval()) {
+    spawnEgg(ts);
+    lastSpawn = ts;
+  }
+ 
+  // Move eggs
+  eggs.forEach(egg => {
+    egg.vy += egg.gravity;
+    egg.y  += egg.vy;
+  });
+ 
+  // Check catch / miss
+  const catchY  = GROUND_Y + 55 - 18; // top of basket
+  const basketH = 18;
+ 
+  eggs = eggs.filter(egg => {
+    const inBasketZone = egg.y + 14 >= catchY && egg.y - 14 <= catchY + basketH;
+    if (inBasketZone && egg.lane === wolfLane) {
+      score++;
+      if (score > highScore) highScore = score;
+      return false; // caught
+    }
+    if (egg.y - 14 > H) {
+      // Fell off
+      if (egg.lane !== wolfLane || egg.y - 14 > catchY + basketH + 10) {
+        // Missed
+        state = 'over';
+      }
+      return false;
+    }
+    return true;
+  });
+}
+ 
+// ─── Render ────────────────────────────────────────────────────────────────────
+function render(ts) {
+  ctx.clearRect(0, 0, W, H);
+ 
+  if (state === 'intro') {
+    drawBackground();
+    drawWolf(wolfLane);
+    drawIntro();
+    return;
+  }
+ 
+  drawBackground();
+ 
+  // Chickens at the top of each lane
+  for (let i = 0; i < LANES; i++) {
+    drawChicken(laneX(i) - 14, 90);
+  }
+ 
+  eggs.forEach(drawEgg);
+  drawWolf(wolfLane);
+  drawHUD();
+ 
+  if (state === 'over') {
+    drawGameOver();
+  }
+}
+ 
+// ─── Game loop ─────────────────────────────────────────────────────────────────
+function loop(ts) {
+  update(ts);
+  render(ts);
+  animId = requestAnimationFrame(loop);
+}
+ 
+function startGame() {
+  wolfLane = 1;
+  eggs     = [];
+  score    = 0;
+  lastSpawn = 0;
+  state    = 'playing';
+}
+ 
+// ─── Input ──────────────────────────────────────────────────────────────────────
+document.addEventListener('keydown', e => {
+  if (state === 'intro' || state === 'over') {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      startGame();
+      return;
+    }
+  }
+ 
+  if (state !== 'playing') return;
+ 
+  switch (e.key) {
+    case 'q': case 'Q': wolfLane = 0; break;
+    case 'w': case 'W': wolfLane = 1; break;
+    case 'e': case 'E': wolfLane = 2; break;
+    case 'r': case 'R': wolfLane = 3; break;
+    case 'ArrowLeft':
+      e.preventDefault();
+      wolfLane = Math.max(0, wolfLane - 1); break;
+    case 'ArrowRight':
+      e.preventDefault();
+      wolfLane = Math.min(LANES - 1, wolfLane + 1); break;
+    case '1': wolfLane = 0; break;
+    case '2': wolfLane = 1; break;
+    case '3': wolfLane = 2; break;
+    case '4': wolfLane = 3; break;
+  }
+});
+ 
+// Touch / swipe support for mobile
+let touchStartX = 0;
+canvas.addEventListener('touchstart', e => {
+  touchStartX = e.touches[0].clientX;
+  if (state !== 'playing') { startGame(); }
+}, { passive: true });
+canvas.addEventListener('touchend', e => {
+  const dx = e.changedTouches[0].clientX - touchStartX;
+  if (Math.abs(dx) > 20) {
+    wolfLane = Math.max(0, Math.min(LANES - 1, wolfLane + (dx > 0 ? 1 : -1)));
+  } else {
+    // Tap on lane
+    const rect  = canvas.getBoundingClientRect();
+    const tapX  = e.changedTouches[0].clientX - rect.left;
+    const scale = W / rect.width;
+    wolfLane = Math.floor((tapX * scale) / LANE_W);
+  }
+}, { passive: true });
+ 
+// ─── Boot ──────────────────────────────────────────────────────────────────────
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
